@@ -61,7 +61,7 @@ type Tab = 'visits' | 'ace' | 'outcomes';
                 <tbody>@for (v of visits(); track v.id) {
                   <tr><td><b>{{ vt[v.visitType] }}</b></td><td>{{ d(v.scheduledDate) }}</td><td>{{ d(v.actualDate) }}</td><td>{{ v.notes || '-' }}</td>
                     <td class="right"><button class="btn sm" (click)="predict(v)" title="Eğitilmiş modelin araştırma amaçlı tahmini"><app-icon name="chart" /> Model tahmini</button>
-                      <a class="btn sm" [routerLink]="['/recordings']" [queryParams]="{ visit: v.id }"><app-icon name="mic" /> Kayıtlar</a></td></tr>
+                      <a class="btn sm" [routerLink]="['/recordings']" [queryParams]="{ visit: v.id, participant: v.participantId }"><app-icon name="mic" /> Kayıtlar</a></td></tr>
                 }</tbody>
               </table></div>
             }

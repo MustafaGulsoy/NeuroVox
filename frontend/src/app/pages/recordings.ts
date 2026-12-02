@@ -145,6 +145,7 @@ import { Empty, Modal, StatusBadge, fmtDate, fmtDateTime, fmtDuration } from '..
 })
 export class RecordingsPage implements OnInit, OnDestroy {
   visit = input<string>(); // ?visit=<id> via withComponentInputBinding
+  participant = input<string>(); // ?participant=<id>: with it the page knows the owner of the visit at once
   private api = inject(ApiService);
   private toast = inject(ToastService);
 
@@ -165,12 +166,29 @@ export class RecordingsPage implements OnInit, OnDestroy {
   hasVisit = () => this.visits().some(v => v.id === this.vid());
 
   ngOnInit() {
-    this.api.participants().subscribe({ next: v => this.participants.set(v), error: e => this.toast.err(e) });
+    this.api.participants().subscribe({ next: v => { this.participants.set(v); this.findOwner(v); }, error: e => this.toast.err(e) });
     if (this.visit()) this.vid.set(this.visit()!);
     this.load();
     this.timer = setInterval(() => { if (this.recs().some(r => r.analysisStatus === 1 || r.analysisStatus === 2)) this.load(true); }, 4000);
   }
   ngOnDestroy() { clearInterval(this.timer); }
+
+  // Opened from a visit (?visit=): the participant is known, so the upload dialog starts with participant and visit already chosen.
+  private findOwner(all: { id: string }[]) {
+    const v = this.visit();
+    if (!v || this.pid()) return;
+    const set = (pid: string, list: Visit[]) => { this.pid.set(pid); this.visits.set(list); this.uploadVisits.set(list); };
+    const known = this.participant();
+    const tryNext = (i: number) => {
+      const pid = known ?? all[i]?.id;
+      if (!pid) return;
+      this.api.visits(pid).subscribe({
+        next: list => { if (list.some(x => x.id === v)) set(pid, list); else if (!known) tryNext(i + 1); },
+        error: () => { if (!known) tryNext(i + 1); }
+      });
+    };
+    tryNext(0);
+  }
 
   load(quiet = false) {
     if (!quiet) this.loading.set(true);
