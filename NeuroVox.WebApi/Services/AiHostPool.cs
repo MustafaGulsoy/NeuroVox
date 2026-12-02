@@ -125,6 +125,13 @@ namespace NeuroVox.WebApi.Services
             await db.SaveChangesAsync(ct);
 
             var err = await kaggle.PushKernelAsync(a.Username, protector.Unprotect(a.EncryptedApiKey, "kaggle:" + a.Id), KernelSlug, code, gpu, ct);
+            if (err is not null && gpu && System.Text.RegularExpressions.Regex.IsMatch(err, "session count|Maximum batch", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                // Kaggle allows only 2 GPU sessions per account and stale kernels hold them: do not wait for them, start a CPU kernel now.
+                a.GpuExhaustedUntilUtc = DateTime.UtcNow.AddHours(2);
+                await db.SaveChangesAsync(ct);
+                return await ConnectAsync(accountId, false, ct);
+            }
             if (err is not null)
             {
                 a.LastError = err.Length > 300 ? err[..300] : err;

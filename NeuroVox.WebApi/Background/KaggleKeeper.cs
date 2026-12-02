@@ -50,8 +50,15 @@ namespace NeuroVox.WebApi.Background
             // Started long ago and still never registered: keep the end of its log as the error, so the reason is visible and the retry backs off.
             foreach (var a in accounts.Where(a => a.LastError is null && a.LastHeartbeatUtc is null && a.LastConnectAttemptUtc is { } t && now - t > StartWindow))
             {
-                var log = await kaggle.GetLogAsync(a.Username, protector.Unprotect(a.EncryptedApiKey, "kaggle:" + a.Id), AiHostPool.KernelSlug, 400, ct);
-                a.LastError = "Kernel 15 dk içinde kayıt olmadı. Log sonu: " + (string.IsNullOrWhiteSpace(log) ? "(boş, kernel hâlâ kuyrukta olabilir)" : string.Join(' ', log.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)));
+                if (a.RunningOnGpu)
+                {
+                    // A GPU kernel that Kaggle never started (GPU queue is full): stop waiting for a GPU for a while, the next start is CPU-only.
+                    a.GpuExhaustedUntilUtc = now.AddHours(2);
+                    log.LogWarning("Kaggle keeper: {User} GPU kernel did not register in {Min} min, next start runs on CPU", a.Username, StartWindow.TotalMinutes);
+                    continue;
+                }
+                var log2 = await kaggle.GetLogAsync(a.Username, protector.Unprotect(a.EncryptedApiKey, "kaggle:" + a.Id), AiHostPool.KernelSlug, 400, ct);
+                a.LastError = "Kernel 15 dk içinde kayıt olmadı. Log sonu: " + (string.IsNullOrWhiteSpace(log2) ? "(boş, kernel hâlâ kuyrukta olabilir)" : string.Join(' ', log2.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)));
                 if (a.LastError.Length > 450) a.LastError = a.LastError[..450];
             }
             // Switched off or scheduled for later: shut a running kernel down (its next heartbeat is answered 410).
