@@ -47,6 +47,13 @@ namespace NeuroVox.WebApi.Background
             }
             foreach (var a in accounts.Where(a => Starting(a) && now - a.LastConnectAttemptUtc > Diagnose))
                 await DiagnoseAsync(a, week, ct);
+            // Started long ago and still never registered: keep the end of its log as the error, so the reason is visible and the retry backs off.
+            foreach (var a in accounts.Where(a => a.LastError is null && a.LastHeartbeatUtc is null && a.LastConnectAttemptUtc is { } t && now - t > StartWindow))
+            {
+                var log = await kaggle.GetLogAsync(a.Username, protector.Unprotect(a.EncryptedApiKey, "kaggle:" + a.Id), AiHostPool.KernelSlug, 400, ct);
+                a.LastError = "Kernel 15 dk içinde kayıt olmadı. Log sonu: " + (string.IsNullOrWhiteSpace(log) ? "(boş, kernel hâlâ kuyrukta olabilir)" : string.Join(' ', log.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)));
+                if (a.LastError.Length > 450) a.LastError = a.LastError[..450];
+            }
             // Switched off or scheduled for later: shut a running kernel down (its next heartbeat is answered 410).
             var cooling = new HashSet<Guid>();   // stopped this tick: the old kernel needs a heartbeat to notice, so no restart before the next tick
             foreach (var a in accounts.Where(a => !Allowed(a, now) && (AiHostPool.IsOnline(a) || a.LastConnectAttemptUtc != null)))

@@ -309,7 +309,7 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
         measurement("total_utterances", utterances, unit="count"),
         measurement("speech_duration_seconds", speech_s, unit="seconds"),
         measurement("total_recording_duration_seconds", round(full_s, 2), unit="seconds"),
-        measurement("doctor_excluded_seconds", round(full_s - total_s, 2) if doctor else 0.0, unit="seconds", text=doctor_source or ("unavailable" if req.diarize else "off")),
+        measurement("doctor_excluded_seconds", round(full_s - total_s, 2) if doctor else 0.0, unit="seconds", text=doctor_source or (f"unavailable: {diarize.LAST_ERROR}" if req.diarize else "off")),
         measurement("pause_duration_seconds", vad["pause_duration_seconds"], unit="seconds"),
         measurement("pause_ratio", vad["pause_ratio"], unit="ratio"),
         measurement("speech_rate_wps", round(lex["total_words"] / speech_s, 3) if speech_s > 0 else None, unit="words/second"),

@@ -140,6 +140,7 @@ def _ecapa_turns(audio: np.ndarray, sr: int) -> list[dict] | None:
 
 
 _pyannote = None
+LAST_ERROR = ""   # why the last find_speakers attempt fell back or failed; stored with the analysis so a broken kernel setup is visible in the data
 
 
 def _pyannote_turns(audio: np.ndarray, sr: int, n: int | None = None) -> list[dict] | None:
@@ -167,14 +168,18 @@ def _pyannote_turns(audio: np.ndarray, sr: int, n: int | None = None) -> list[di
 def find_speakers(audio: np.ndarray, sr: int = SR, n: int | None = None) -> dict | None:
     """{"turns": [{start,end,speaker}], "doctor": [{start,end}], "backend": ..}; None if detection is unavailable or failed.
     doctor = the turns of the first speaker (the examiner opens the recording); the therapist picks who else is out in the UI."""
+    global LAST_ERROR
+    LAST_ERROR = ""
     for backend, fn in (("pyannote", _pyannote_turns), ("ecapa", _ecapa_turns)):
         try:
             turns = fn(audio, sr, n) if fn is _pyannote_turns else fn(audio, sr)
         except Exception as e:   # optional feature: a failing backend falls through to the next, then to "analyse everything"
             import sys
-            print(f"diarize ({backend}) failed: {type(e).__name__}: {e}", file=sys.stderr)
+            LAST_ERROR = f"{backend}: {type(e).__name__}: {e}"[:300]
+            print(f"diarize failed - {LAST_ERROR}", file=sys.stderr)
             continue
         if turns is None:
+            LAST_ERROR = LAST_ERROR or f"{backend}: not configured"
             continue
         spans = [(t["start"], t["end"]) for t in turns]
         labels = np.array([t["speaker"] for t in turns])
