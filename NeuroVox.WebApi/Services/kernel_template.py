@@ -9,6 +9,11 @@ IDLE_EXIT_MINUTES = __IDLE_MINUTES__
 MAX_HOURS = 8.8   # below Kaggle's 9h limit; the API's keeper starts a replacement (on another account from ~7.9h) when this one ends
 DRAIN_HOURS = 8   # past this the kernel exits as soon as it is idle, so a restart does not cut a running job
 
+# Watchdog: a kernel that cannot reach the API (no tunnel, no internet, hung install) must not sit on a Kaggle session slot for hours,
+# because the per-account session limit then blocks every later start. No successful registration for this long -> exit.
+LAST_OK = time.time()
+threading.Thread(target=lambda: [time.sleep(30) or (os._exit(3) if time.time() - LAST_OK > 15 * 60 else None) for _ in iter(int, 1)], daemon=True).start()
+
 W = "/kaggle/working/ai"
 os.makedirs(W, exist_ok=True)
 for name, blob in SRC.items():
@@ -61,6 +66,8 @@ def register():
                                  headers={"Content-Type": "application/json", "X-Register-Token": REGISTER_TOKEN, "customerid": CUSTOMER_ID})
     try:
         urllib.request.urlopen(req, timeout=20).read()
+        global LAST_OK
+        LAST_OK = time.time()
         return True
     except urllib.error.HTTPError as e:
         return e.code not in (401, 403, 404, 410)  # token revoked / account deleted -> stop
