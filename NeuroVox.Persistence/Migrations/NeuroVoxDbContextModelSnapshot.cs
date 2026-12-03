@@ -860,9 +860,60 @@ namespace NeuroVox.Persistence.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.ToTable("TrainingRuns", "neurovox");
+                });
+
+            modelBuilder.Entity("NeuroVox.Domain.Entities.TranscriptRevision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Author")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Model")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RecordingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RowCreatedDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RowIsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("RowIsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("RowUpdatedDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Text")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RecordingId");
+
+                    b.ToTable("TranscriptRevisions", "neurovox");
                 });
 #pragma warning restore 612, 618
         }

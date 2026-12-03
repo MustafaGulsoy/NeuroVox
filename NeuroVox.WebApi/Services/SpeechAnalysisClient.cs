@@ -18,7 +18,7 @@ namespace NeuroVox.WebApi.Services
             return r;
         }
 
-        public async Task<AnalysisResult?> AnalyzeAsync(AiHost host, string audioFilePath, Guid customerId, Guid visitId, Guid recordingId, IReadOnlyList<SegmentDto>? excludeDoctor = null, int? expectedSpeakers = null)
+        public async Task<AnalysisResult?> AnalyzeAsync(AiHost host, string audioFilePath, Guid customerId, Guid visitId, Guid recordingId, IReadOnlyList<SegmentDto>? excludeDoctor = null, int? expectedSpeakers = null, string? transcriptOverride = null)
         {
             // null -> the host detects the doctor itself (diarize); a list (even empty) -> exactly those ranges are cut.
             var exclude = excludeDoctor?.Select(s => new[] { s.Start, s.End }).ToList();
@@ -34,6 +34,7 @@ namespace NeuroVox.WebApi.Services
                         var form = new MultipartFormDataContent { { new StreamContent(fs), "file", Path.GetFileName(audioFilePath) }, { new StringContent("tr"), "language" },
                             { new StringContent("true"), "diarize" } };
                         if (expectedSpeakers is not null) form.Add(new StringContent(expectedSpeakers.Value.ToString()), "num_speakers");
+                        if (!string.IsNullOrWhiteSpace(transcriptOverride)) form.Add(new StringContent(transcriptOverride), "transcript_override");
                         if (exclude is not null) form.Add(new StringContent(JsonSerializer.Serialize(exclude)), "exclude_segments");
                         req = Req(host, "analyze-upload", form);
                     }
@@ -41,7 +42,7 @@ namespace NeuroVox.WebApi.Services
                         req = Req(host, "analyze", JsonContent.Create(new Dictionary<string, object?>
                         {
                             ["audio_path"] = audioFilePath, ["customer_id"] = customerId, ["visit_id"] = visitId, ["recording_id"] = recordingId, ["language"] = "tr",
-                            ["diarize"] = true, ["num_speakers"] = expectedSpeakers, ["exclude_segments"] = exclude
+                            ["diarize"] = true, ["num_speakers"] = expectedSpeakers, ["transcript_override"] = string.IsNullOrWhiteSpace(transcriptOverride) ? null : transcriptOverride, ["exclude_segments"] = exclude
                         }, options: JsonOptions));
                     using (req)
                     using (fs)

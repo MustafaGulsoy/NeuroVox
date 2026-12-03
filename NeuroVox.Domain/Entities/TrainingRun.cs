@@ -12,6 +12,7 @@ namespace NeuroVox.Domain.Entities
         public int SampleCount { get; set; }
         public string? ReportJson { get; set; }
         public string? ArtifactPath { get; set; }   // relative to the model storage root
+        public string Target { get; set; } = "conversion";   // "conversion" (AD vs stable MCI) or "ace" (ACE-III total score from speech)
         public string? RequestedBy { get; set; }
         public DateTime? StartedAt { get; set; }
         public DateTime? FinishedAt { get; set; }

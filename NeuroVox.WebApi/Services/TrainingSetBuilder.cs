@@ -37,12 +37,20 @@ namespace NeuroVox.WebApi.Services
 
             var measurements = await db.FeatureMeasurements.IgnoreQueryFilters().AsNoTracking()
                 .Where(m => m.CustomerId == customerId && !m.RowIsDeleted && m.Layer == MeasurementLayer.AutomaticMeasurement && m.NumericValue != null
-                    && m.FeatureName != "nlp_backend" && (onlyVisit == null || m.VisitId == onlyVisit))
+                    && m.FeatureName != "nlp_backend" && m.FeatureName != "text_source" && (onlyVisit == null || m.VisitId == onlyVisit))
                 .Select(m => new { m.VisitId, m.ParticipantId, m.FeatureName, Value = m.NumericValue!.Value })
                 .ToListAsync();
             var aces = (await db.AceAssessments.IgnoreQueryFilters().AsNoTracking()
                     .Where(a => a.CustomerId == customerId && !a.RowIsDeleted && (onlyVisit == null || a.VisitId == onlyVisit)).ToListAsync())
                 .GroupBy(a => a.VisitId).ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.AssessmentDate).First());
+
+            // Human annotations as features: how often the therapists marked each category per minute of speech (mean over raters who submitted).
+            var minutes = (await db.SpeechRecordings.IgnoreQueryFilters().AsNoTracking().Where(r => r.CustomerId == customerId && !r.RowIsDeleted && (onlyVisit == null || r.VisitId == onlyVisit))
+                .Select(r => new { r.VisitId, r.RecordingDurationSeconds }).ToListAsync()).GroupBy(r => r.VisitId).ToDictionary(g => g.Key, g => g.Sum(r => r.RecordingDurationSeconds) / 60.0);
+            var annotations = (await db.TherapistAnnotations.IgnoreQueryFilters().AsNoTracking()
+                    .Where(a => a.CustomerId == customerId && !a.RowIsDeleted && a.SubmittedAt != null && (onlyVisit == null || a.VisitId == onlyVisit))
+                    .Select(a => new { a.VisitId, a.AnnotatorId, a.Category }).ToListAsync())
+                .GroupBy(a => a.VisitId).ToDictionary(g => g.Key, g => g.ToList());
 
             var result = new List<VisitFeatures>();
             foreach (var byVisit in measurements.GroupBy(m => m.VisitId))
@@ -55,6 +63,12 @@ namespace NeuroVox.WebApi.Services
                     void Add(string n, int? v) { if (v is { } x) f[n] = x; }
                     Add("ace_total", ace.TotalScore); Add("ace_attention", ace.AttentionScore); Add("ace_memory", ace.MemoryScore);
                     Add("ace_fluency", ace.FluencyScore); Add("ace_language", ace.LanguageScore); Add("ace_visuospatial", ace.VisuospatialScore);
+                }
+                if (annotations.TryGetValue(byVisit.Key, out var an) && minutes.TryGetValue(byVisit.Key, out var min) && min > 0)
+                {
+                    var raters = an.Select(a => a.AnnotatorId).Distinct().Count();
+                    foreach (var c in an.GroupBy(a => a.Category))
+                        f["ann_" + c.Key.ToString().ToLowerInvariant() + "_per_min"] = c.Count() / (double)raters / min;
                 }
                 result.Add(new VisitFeatures(pid, p.ParticipantCode, byVisit.Key, visit.VisitType.ToString(), p.Diagnosis,
                     label.TryGetValue(pid, out var y) ? y : null, f));
@@ -76,6 +90,22 @@ namespace NeuroVox.WebApi.Services
                 sb.AppendLine(string.Join(',', cells));
             }
             return new TrainingSet(sb.ToString(), labelled.Count, labelled.Select(v => v.OutcomeLabel).Distinct().Count());
+        }
+
+        /// <summary>CSV for ACE-III total score regression: one row per visit that has an ACE-III total; features = speech/annotation measures only (no ace_* columns: that would leak the target).</summary>
+        public static async Task<TrainingSet> BuildAceAsync(NeuroVoxDbContext db, Guid customerId)
+        {
+            var rows = (await LoadVisitsAsync(db, customerId)).Where(v => v.Features.ContainsKey("ace_total") && v.Features.Keys.Any(k => !k.StartsWith("ace_"))).ToList();
+            var features = rows.SelectMany(v => v.Features.Keys).Where(k => !k.StartsWith("ace_")).Distinct().OrderBy(n => n).ToList();
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Join(',', new[] { "participant_code", "visit_id", "visit_type", "ace_target" }.Concat(features.Select(Csv))));
+            foreach (var v in rows)
+            {
+                var cells = new List<string> { Csv(v.ParticipantCode), v.VisitId.ToString(), v.VisitType, v.Features["ace_total"].ToString("R", CultureInfo.InvariantCulture) };
+                cells.AddRange(features.Select(f => v.Features.TryGetValue(f, out var x) ? x.ToString("R", CultureInfo.InvariantCulture) : ""));
+                sb.AppendLine(string.Join(',', cells));
+            }
+            return new TrainingSet(sb.ToString(), rows.Count, rows.Select(v => v.ParticipantId).Distinct().Count());   // Classes = participants here
         }
 
         // Quoted + formula-neutralised: this file is opened in spreadsheets.

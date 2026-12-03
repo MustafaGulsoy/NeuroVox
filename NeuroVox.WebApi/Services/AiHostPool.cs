@@ -81,7 +81,7 @@ namespace NeuroVox.WebApi.Services
 
         /// <summary>Identifies the AI sources a kernel runs, so kernels running older code can be replaced.</summary>
         public static string CurrentVersion { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Concat(
-            new[] { "ai/app.py", "ai/turkish_nlp.py", "ai/stats.py", "ai/llm_review.py", "ai/diarize.py", "ai/train.py", "ai/kernel_template.py" }.Select(Resource))))) [..12];
+            new[] { "ai/app.py", "ai/turkish_nlp.py", "ai/stats.py", "ai/llm_review.py", "ai/diarize.py", "ai/asr.py", "ai/acoustic.py", "ai/train.py", "ai/kernel_template.py" }.Select(Resource))))) [..12];
 
         /// <summary>A free host, or null when every host is busy/offline (the caller keeps the job queued).</summary>
         public async Task<AiLease?> TryLeaseAsync(Guid customerId, CancellationToken ct)
@@ -112,7 +112,7 @@ namespace NeuroVox.WebApi.Services
             var aiKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             // 0 = never exit when idle (always-on); the keeper decides when kernels are needed.
             var idle = config.GetValue("NeuroVox:KaggleAlwaysOn", false) ? 0 : config.GetValue("NeuroVox:KaggleIdleMinutes", 20);
-            var code = BuildKernel(apiUrl.TrimEnd('/'), a.CustomerId, registerToken, aiKey, idle, config["NeuroVox:HfToken"] ?? "");
+            var code = BuildKernel(apiUrl.TrimEnd('/'), a.CustomerId, registerToken, aiKey, idle, config["NeuroVox:HfToken"] ?? "", config["NeuroVox:SttEngine"] ?? "", config["NeuroVox:SttModel"] ?? "", config["NeuroVox:SttModelId"] ?? "");
 
             a.RegisterTokenHash = Hash(registerToken);   // set before the push: the kernel may call back within seconds
             a.EncryptedAiKey = protector.Protect(aiKey, "ai:" + a.Id);
@@ -156,7 +156,7 @@ namespace NeuroVox.WebApi.Services
             return Convert.ToBase64String(ms.ToArray());
         }
 
-        public static string BuildKernel(string apiUrl, Guid customerId, string registerToken, string aiKey, int idleMinutes, string hfToken = "")
+        public static string BuildKernel(string apiUrl, Guid customerId, string registerToken, string aiKey, int idleMinutes, string hfToken = "", string sttEngine = "", string sttModel = "", string sttModelId = "")
         {
             var src = JsonSerializer.Serialize(new Dictionary<string, string>
             {
@@ -165,6 +165,8 @@ namespace NeuroVox.WebApi.Services
                 ["stats.py"] = Pack(Resource("ai/stats.py")),
                 ["llm_review.py"] = Pack(Resource("ai/llm_review.py")),
                 ["diarize.py"] = Pack(Resource("ai/diarize.py")),
+                ["asr.py"] = Pack(Resource("ai/asr.py")),
+                ["acoustic.py"] = Pack(Resource("ai/acoustic.py")),
                 ["train.py"] = Pack(Resource("ai/train.py"))
             });
             return Resource("ai/kernel_template.py")
@@ -174,6 +176,7 @@ namespace NeuroVox.WebApi.Services
                 .Replace("__REGISTER_TOKEN__", registerToken)
                 .Replace("__AI_KEY__", aiKey)
                 .Replace("__HF_TOKEN__", hfToken)
+                .Replace("__STT_ENGINE__", sttEngine).Replace("__STT_MODEL__", sttModel).Replace("__STT_MODEL_ID__", sttModelId)
                 .Replace("__VERSION__", CurrentVersion)
                 .Replace("__IDLE_MINUTES__", idleMinutes.ToString());
         }

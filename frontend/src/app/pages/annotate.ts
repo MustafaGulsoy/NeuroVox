@@ -1,11 +1,12 @@
+import { DatePipe } from '@angular/common';
 import { Component, ElementRef, OnDestroy, computed, OnInit, inject, input, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
-import { ANNOTATION_CATEGORIES, APHASIA_TYPES, Annotation, Recording } from '../core/models';
+import { ANNOTATION_CATEGORIES, APHASIA_TYPES, Annotation, Recording, Revision } from '../core/models';
 import { ToastService } from '../core/toast.service';
 import { IconComponent } from '../shared/icon.component';
-import { Empty, StatusBadge, fmtDuration } from '../shared/ui';
+import { Empty, Modal, StatusBadge, fmtDuration } from '../shared/ui';
 
 // One hotkey per category: 1-9, 0, then q w e.
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e'];
@@ -14,7 +15,7 @@ const PEAKS = 6000;
 
 @Component({
   selector: 'app-annotate',
-  imports: [FormsModule, RouterLink, IconComponent, Empty, StatusBadge],
+  imports: [FormsModule, RouterLink, DatePipe, IconComponent, Empty, Modal, StatusBadge],
   template: `
     <div class="page">
       <a routerLink="/recordings" class="muted">← Kayıtlar</a>
@@ -142,12 +143,14 @@ const PEAKS = 6000;
             <section class="card">
               <header>
                 <h2>Transkript @if (rec()!.transcriptSource === 'manual') { <span class="badge">elle düzeltildi</span> }</h2>
+                <button class="btn sm" type="button" (click)="openHistory()">Geçmiş</button>
                 @if (!editing()) { <button class="btn sm" type="button" (click)="editText = rec()!.transcriptText || ''; editing.set(true)">Düzenle</button> }
               </header>
               @if (editing()) {
                 <textarea class="input" rows="8" [(ngModel)]="editText" name="tx" style="width:100%;line-height:1.6"></textarea>
                 <div class="row" style="margin-top:10px;gap:8px">
                   <button class="btn primary" type="button" (click)="saveText()" [disabled]="busy()">Kaydet</button>
+                  <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" [(ngModel)]="reanalyzeAfter" name="rean"> Kaydedince ölçümleri yeniden hesapla</label>
                   <button class="btn" type="button" (click)="editing.set(false)">Vazgeç</button>
                 </div>
               } @else if (turns().length) {
@@ -158,6 +161,20 @@ const PEAKS = 6000;
               @else { <p class="muted">Transkript henüz yok. Kayıtlar sayfasından analizi başlatın ya da elle yazın.</p> }
             </section>
           </div>
+          @if (history(); as hs) {
+            <app-modal title="Transkript geçmişi" (close)="history.set(null)" [wide]="true">
+              <p class="muted">Tanıyıcının ürettiği ve elle yapılan her sürüm saklanır. "Hata oranı", sürümün tanıyıcı metninden uzaklığıdır (kelime düzeyinde).</p>
+              @for (h of hs; track h.id) {
+                <div class="card" style="margin-bottom:8px;padding:10px">
+                  <div class="row" style="gap:8px;justify-content:space-between"><span><b>{{ srcLabel(h.source) }}</b> · {{ h.at | date: 'dd.MM.yyyy HH:mm' }} @if (h.model) { · <span class="muted">{{ h.model }}</span> } @if (h.author) { · <span class="muted">{{ h.author }}</span> } @if (h.wer != null) { · hata oranı %{{ (h.wer * 100).toFixed(1) }} }</span>
+                    <button class="btn sm" type="button" (click)="restore(h)">Geri yükle</button></div>
+                  @if (h.note) { <div class="muted">{{ h.note }}</div> }
+                  <div style="white-space:pre-wrap;line-height:1.6;margin-top:6px;max-height:120px;overflow:auto">{{ h.text }}</div>
+                </div>
+              } @empty { <p class="muted">Henüz sürüm yok.</p> }
+              <ng-container footer><button class="btn primary" (click)="history.set(null)">Kapat</button></ng-container>
+            </app-modal>
+          }
 
           <aside class="card flush" style="position:sticky;top:16px">
             <header style="padding:16px 20px 0"><h2>Etiketlerim ({{ anns().length }})</h2></header>
@@ -267,6 +284,13 @@ export class AnnotatePage implements OnInit, OnDestroy {
   aphasia = signal<number | null>(null);
   aphasiaTypes = APHASIA_TYPES;
   editing = signal(false);
+  reanalyzeAfter = false;
+  history = signal<Revision[] | null>(null);
+  srcLabel = (s: string) => ({ asr: 'Tanıyıcı', manual: 'Elle', bulk: 'Toplu değiştirme', restore: 'Geri yükleme' } as Record<string, string>)[s] ?? s;
+  openHistory() { this.api.revisions(this.id()).subscribe({ next: r => this.history.set(r), error: e => this.toast.err(e) }); }
+  restore(h: Revision) {
+    this.api.restoreRevision(this.id(), h.id).subscribe({ next: () => { this.history.set(null); this.toast.ok('Sürüm geri yüklendi'); this.api.recording(this.id()).subscribe(r => this.rec.set(r)); }, error: e => this.toast.err(e) });
+  }
   editText = '';
   raterIndex = 1;
   cats = ANNOTATION_CATEGORIES; keys = KEYS; dur = fmtDuration; col = color;
@@ -532,7 +556,7 @@ export class AnnotatePage implements OnInit, OnDestroy {
 
   saveText() {
     this.busy.set(true);
-    this.api.saveTranscript(this.id(), this.editText).subscribe({
+    this.api.saveTranscript(this.id(), this.editText, this.reanalyzeAfter).subscribe({
       next: r => { this.busy.set(false); this.rec.set(r); this.editing.set(false); this.toast.ok('Transkript kaydedildi'); },
       error: e => { this.busy.set(false); this.toast.err(e); }
     });

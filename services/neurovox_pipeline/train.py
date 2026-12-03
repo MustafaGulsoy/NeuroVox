@@ -31,8 +31,9 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 TARGET_COLUMN = "outcome_label"
+ACE_TARGET = "ace_target"   # continuous ACE-III total (regression task)
 GROUP_COLUMN = "participant_code"
-META_COLUMNS = [TARGET_COLUMN, GROUP_COLUMN, "visit_id", "visit_type"]
+META_COLUMNS = [TARGET_COLUMN, ACE_TARGET, GROUP_COLUMN, "visit_id", "visit_type"]
 BOOTSTRAPS = 500
 
 MODELS = {
@@ -82,6 +83,8 @@ def metrics(y, proba, groups) -> dict:
 
 def train_models(df: pd.DataFrame, out: str, folds: int = 5) -> dict:
     """Cross-validates every model on every feature set, writes artifacts to `out`, returns the report dict."""
+    if ACE_TARGET in df.columns:
+        return train_ace(df, out, folds)
     if GROUP_COLUMN not in df.columns or TARGET_COLUMN not in df.columns:
         raise ValueError(f"CSV must contain '{GROUP_COLUMN}' and '{TARGET_COLUMN}' columns")
     df = df.dropna(subset=[TARGET_COLUMN, GROUP_COLUMN]).reset_index(drop=True)
@@ -130,6 +133,56 @@ def train_models(df: pd.DataFrame, out: str, folds: int = 5) -> dict:
         "note": "Exploratory research model; metrics are out-of-fold (participants never shared between train and test). "
                 "Results are associated with the outcome; they do not imply causation and are not a diagnosis.",
     }
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(full, f, ensure_ascii=False, indent=2)
+    return full
+
+
+def train_ace(df: pd.DataFrame, out: str, folds: int = 5) -> dict:
+    """ACE-III total from speech/annotation features. Grouped CV (a participant never sits in train and test); the report
+    always includes the predict-the-mean baseline, because with a handful of participants beating it is the real question.
+    The ace_* columns are never features here: ace_total would be predicted from its own subscores."""
+    from scipy.stats import spearmanr
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.linear_model import RidgeCV
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+    from sklearn.model_selection import GroupKFold
+    if GROUP_COLUMN not in df.columns:
+        raise ValueError(f"CSV must contain '{GROUP_COLUMN}'")
+    df = df.dropna(subset=[ACE_TARGET, GROUP_COLUMN]).reset_index(drop=True)
+    y = df[ACE_TARGET].astype(float).to_numpy()
+    groups = df[GROUP_COLUMN].astype(str).to_numpy()
+    X = df.drop(columns=META_COLUMNS, errors="ignore").select_dtypes(include="number")
+    X = X[[c for c in X.columns if not c.startswith("ace_")]]
+    if X.shape[1] == 0:
+        raise ValueError("no speech features to learn from")
+    k = min(folds, len(set(groups)))
+    if k < 2 or len(df) < 10:
+        raise ValueError(f"need at least 10 visits and 2 participants (have {len(df)} visits, {len(set(groups))} participants)")
+    models = {
+        "ridge": RidgeCV(alphas=np.logspace(-2, 3, 12)),
+        "random_forest": RandomForestRegressor(n_estimators=300, random_state=42, min_samples_leaf=2),
+    }
+    cv = GroupKFold(n_splits=k)
+    res = {}
+    for name, model in models.items():
+        pred = cross_val_predict(build_pipeline(model), X, y, groups=groups, cv=cv)
+        res[name] = {
+            "mae": round(float(mean_absolute_error(y, pred)), 3),
+            "rmse": round(float(np.sqrt(mean_squared_error(y, pred))), 3),
+            "r2": round(float(r2_score(y, pred)), 3),
+            "spearman": round(float(spearmanr(y, pred)[0]), 3) if np.std(pred) > 0 else None,
+        }
+    base = cross_val_predict(build_pipeline(__import__("sklearn.dummy", fromlist=["DummyRegressor"]).DummyRegressor()), X, y, groups=groups, cv=cv)
+    full = {
+        "task": "regression", "target": "ACE-III total",
+        "n_rows": int(len(df)), "n_participants": int(len(set(groups))), "folds": k,
+        "target_range": [float(y.min()), float(y.max())],
+        "baseline_mae": round(float(mean_absolute_error(y, base)), 3),
+        "models": res, "features": list(X.columns),
+        "note": "Exploratory: out-of-fold errors in ACE-III points. A model is only useful if its MAE is clearly below baseline_mae (predicting the mean).",
+    }
+    os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(full, f, ensure_ascii=False, indent=2)
     return full

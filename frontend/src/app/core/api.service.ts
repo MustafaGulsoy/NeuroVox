@@ -1,8 +1,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import {
-  Ace, AnalysisInfo, Annotation, AppUser, KaggleOverview, TrainingRun, Institution, PublicInstitution, PermissionItem, RolePermissions, GroupComparison, RaterAgreement, VisitPrediction, FeatureDefinition, Outcome, Participant, Protocol, Recording, Role, Stimulus, Summary, Visit
-} from './models';
+  Ace, AnalysisInfo, Annotation, AppUser, KaggleOverview, TrainingRun, Institution, PublicInstitution, PermissionItem, RolePermissions, GroupComparison, RaterAgreement, VisitPrediction, FeatureDefinition, Outcome, Participant, Protocol, Recording, Role, Stimulus, Summary, Visit, Revision, ReplaceResult, Corrections, Readiness } from './models';
 
 @Injectable({ providedIn: 'root' })
 export class ApiService {
@@ -31,7 +30,13 @@ export class ApiService {
 
   annotations(recordingId: string) { return this.http.get<Annotation[]>(`/api/TherapistAnnotations/by-recording/${recordingId}`); }
   createAnnotation(b: object) { return this.http.post<{ id: string }>('/api/TherapistAnnotations', b); }
-  saveTranscript(id: string, text: string) { return this.http.put<Recording>(`/api/SpeechRecordings/${id}/transcript`, { text }); }
+  saveTranscript(id: string, text: string, reanalyze = false) { return this.http.put<Recording>(`/api/SpeechRecordings/${id}/transcript`, { text, reanalyze }); }
+  revisions(id: string) { return this.http.get<Revision[]>(`/api/Transcripts/${id}/revisions`); }
+  restoreRevision(id: string, rev: string) { return this.http.post<unknown>(`/api/Transcripts/${id}/revisions/${rev}/restore`, {}); }
+  replaceText(b: { find: string; replace: string; wholeWord: boolean; matchCase: boolean; apply: boolean; reanalyze: boolean }) { return this.http.post<ReplaceResult>('/api/Transcripts/replace', b); }
+  corrections() { return this.http.get<Corrections>('/api/Transcripts/corrections'); }
+  readiness() { return this.http.get<Readiness>('/api/Training/readiness'); }
+  sttDataset() { return this.http.get('/api/Training/stt-dataset', { responseType: 'blob' }); }
   saveDoctorSegments(id: string, segments: { start: number; end: number }[], reanalyze: boolean, expectedSpeakers?: number) { return this.http.put<Recording>(`/api/SpeechRecordings/${id}/doctor-segments`, { segments, reanalyze, expectedSpeakers }); }
   aphasiaRating(recordingId: string) { return this.http.get<{ type: number } | null>(`/api/AphasiaRatings/by-recording/${recordingId}`); }
   rateAphasia(recordingId: string, type: number, raterIndex: number) { return this.http.put<{ type: number }>(`/api/AphasiaRatings/by-recording/${recordingId}`, { type, raterIndex }); }
@@ -63,7 +68,7 @@ export class ApiService {
 
   kaggleAccounts() { return this.http.get<KaggleOverview>('/api/KaggleAccounts'); }
   trainingRuns() { return this.http.get<TrainingRun[]>('/api/Training'); }
-  startTraining() { return this.http.post<{ id: string }>('/api/Training', {}); }
+  startTraining(target = 'conversion') { return this.http.post<{ id: string }>(`/api/Training?target=${target}`, {}); }
   addKaggleAccount(username: string, apiKey: string) { return this.http.post<{ id: string }>('/api/KaggleAccounts', { username, apiKey }); }
   connectKaggle(id: string) { return this.http.post<void>(`/api/KaggleAccounts/${id}/connect`, {}); }
   deleteKaggle(id: string) { return this.http.delete<void>(`/api/KaggleAccounts/${id}`); }

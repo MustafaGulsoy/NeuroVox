@@ -14,6 +14,8 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+import acoustic
+import asr
 import diarize
 import llm_review
 import stats
@@ -82,6 +84,7 @@ class AnalyzeRequest(BaseModel):
     language: str = "tr"
     information_units: list[str] | None = None
     exclude_segments: list[list[float]] | None = None   # doctor ranges [start, end] to cut out; [] = cut nothing
+    transcript_override: str | None = None                  # therapist-corrected patient text: the measurements use it instead of the recognizer text
     num_speakers: int | None = None                        # how many people talk (therapist input); default 2
     diarize: bool = False                                  # find the speakers (labels the transcript; with no exclude_segments the first speaker is cut as the doctor)
 
@@ -141,13 +144,26 @@ def vad_pause_stats(audio: np.ndarray, sample_rate: int = 16000) -> dict[str, fl
         pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
         speech_frames = 0
         total_frames = 0
+        flags = []
         for i in range(0, len(pcm16), frame_len * 2):
             frame = pcm16[i:i + frame_len * 2]
             if len(frame) < frame_len * 2:
                 break
             total_frames += 1
-            if vad.is_speech(frame, sample_rate):
+            is_sp = vad.is_speech(frame, sample_rate)
+            flags.append(is_sp)
+            if is_sp:
                 speech_frames += 1
+        # pauses between speech (leading/trailing silence is not a pause); 0.3 s and longer count
+        first, last = (flags.index(True), len(flags) - 1 - flags[::-1].index(True)) if True in flags else (0, -1)
+        runs, run = [], 0
+        for f in flags[first:last + 1]:
+            if f:
+                if run: runs.append(run * 0.03)
+                run = 0
+            else:
+                run += 1
+        pauses = [r for r in runs if r >= 0.3]
         total_s = total_frames * 0.03
         speech_s = speech_frames * 0.03
         return {
@@ -155,6 +171,9 @@ def vad_pause_stats(audio: np.ndarray, sample_rate: int = 16000) -> dict[str, fl
             "pause_duration_seconds": round(max(total_s - speech_s, 0.0), 2),
             "pause_ratio": round((total_s - speech_s) / total_s, 4) if total_s > 0 else 0.0,
             "total_duration_seconds": round(total_s, 2),
+            "pause_count": len(pauses),
+            "mean_pause_seconds": round(sum(pauses) / len(pauses), 3) if pauses else 0.0,
+            "long_pause_count": sum(1 for p in pauses if p >= 1.0),
         }
     except ImportError:
         total_s = len(audio) / sample_rate
@@ -236,7 +255,7 @@ def analyze(req: AnalyzeRequest):
 # Remote mode (no shared volume): the API uploads the audio bytes instead of a file name.
 @app.post("/analyze-upload", dependencies=[Depends(require_key)])
 def analyze_upload(file: UploadFile = File(...), language: str = Form("tr"), information_units: str | None = Form(None),
-                   exclude_segments: str | None = Form(None), diarize: bool = Form(False), num_speakers: int | None = Form(None)):
+                   exclude_segments: str | None = Form(None), diarize: bool = Form(False), num_speakers: int | None = Form(None), transcript_override: str | None = Form(None)):
     import json
     units = json.loads(information_units) if information_units else None
     with tempfile.TemporaryDirectory() as d:
@@ -245,7 +264,7 @@ def analyze_upload(file: UploadFile = File(...), language: str = Form("tr"), inf
             while chunk := file.file.read(1 << 20):
                 f.write(chunk)
         return _analyze(path, AnalyzeRequest(audio_path="upload", language=language, information_units=units,
-                                             exclude_segments=json.loads(exclude_segments) if exclude_segments else None, diarize=diarize, num_speakers=num_speakers))
+                                             exclude_segments=json.loads(exclude_segments) if exclude_segments else None, diarize=diarize, num_speakers=num_speakers, transcript_override=transcript_override))
 
 
 def _analyze(audio_file: Path, req: AnalyzeRequest):
@@ -267,8 +286,7 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
 
     # One pass over the whole recording (cutting the doctor first made Whisper loop on the stitched audio, and left no trace of
     # who said what). Word times let the UI label Doktor/Hasta; the measured text is only the words outside the doctor ranges.
-    model = get_whisper()
-    all_segments = list(model.transcribe(audio, language=req.language, **TRANSCRIBE_OPTS)[0])
+    all_segments, stt_version = asr.transcribe(audio, req.language, get_whisper, MODEL_SIZE, TRANSCRIBE_OPTS)
 
     def is_doctor(w) -> bool:
         mid = (w.start + w.end) / 2
@@ -277,6 +295,10 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
     words = [w for seg in all_segments for w in (seg.words or []) if w.word.strip()]
     segments = [seg for seg in all_segments if any(not is_doctor(w) for w in (seg.words or []))] if doctor else all_segments
     text = " ".join(w.word.strip() for w in words if not is_doctor(w)).strip()
+    asr_text = text   # what the recognizer heard (patient only), kept in the history
+    override = " ".join((req.transcript_override or "").split())
+    if override:
+        text = override   # the therapist's version is the truth for the measurements; timing, pauses and speakers still come from the audio
     word_list = [{"s": round(w.start, 2), "e": round(w.end, 2), "w": w.word.strip(), "p": round(getattr(w, "probability", 1.0), 2)} for w in words]
 
     lex = lexical_metrics(text)
@@ -338,12 +360,18 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
         measurement("information_density", info_u["information_density"]),
         *[measurement(k, v, unit="ratio" if k.endswith("_ratio") else "count") for k, v in (err_cand or {}).items()],
         *llm_m,
+        measurement("text_source", 1.0 if override else 0.0, text="manual" if override else "asr"),   # provenance: which text the text measures come from
+        *[measurement(k, v, unit=u) for k, v, u in (
+            ("pause_count", vad.get("pause_count"), "count"), ("mean_pause_seconds", vad.get("mean_pause_seconds"), "seconds"),
+            ("long_pause_count", vad.get("long_pause_count"), "count")) if v is not None],
+        *[measurement(k, v) for k, v in acoustic.measure(vad_audio).items()],
         measurement("nlp_backend", 1.0 if turkish_nlp.ZEYREK_AVAILABLE else 0.0, text="zeyrek" if turkish_nlp.ZEYREK_AVAILABLE else "heuristic-fallback"),
     ]
 
     return {
-        "transcript": text,
-        "stt_model_version": f"faster-whisper/{MODEL_SIZE}",
+        "transcript": asr_text,
+        "asr_transcript": asr_text,
+        "stt_model_version": stt_version,
         "stt_language": req.language,
         "words": word_list,
         "speech_duration_seconds": speech_s,

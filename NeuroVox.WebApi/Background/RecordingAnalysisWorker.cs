@@ -126,12 +126,14 @@ namespace NeuroVox.WebApi.Background
             if (run is null || run.Status is AnalysisStatus.Completed or AnalysisStatus.Failed) return true;
 
             // Fresh data at execution time; too little data fails fast without occupying a kernel.
-            var set = await TrainingSetBuilder.BuildAsync(db, run.CustomerId);
+            var ace = run.Target == "ace";
+            var set = ace ? await TrainingSetBuilder.BuildAceAsync(db, run.CustomerId) : await TrainingSetBuilder.BuildAsync(db, run.CustomerId);
             run.SampleCount = set.Rows;
-            if (set.Rows < 10 || set.Classes < 2)
+            if (ace ? (set.Rows < 10 || set.Classes < 5) : (set.Rows < 10 || set.Classes < 2))
             {
                 run.Status = AnalysisStatus.Failed; run.FinishedAt = DateTime.UtcNow;
-                run.Error = $"Yetersiz veri: {set.Rows} ziyaret satırı, {set.Classes} sınıf (en az 10 satır ve 2 sınıf gerekir)";
+                run.Error = ace ? $"Yetersiz veri: ACE-III'lü {set.Rows} ziyaret, {set.Classes} katılımcı (en az 10 ziyaret ve 5 katılımcı gerekir)"
+                                : $"Yetersiz veri: {set.Rows} ziyaret satırı, {set.Classes} sınıf (en az 10 satır ve 2 sınıf gerekir)";
                 await db.SaveChangesAsync(ct);
                 return true;
             }
@@ -152,8 +154,18 @@ namespace NeuroVox.WebApi.Background
             }
             else
             {
-                var saved = models.Save(run.CustomerId, run.Id, zip);
-                run.ArtifactPath = saved.RelativePath; run.ReportJson = saved.Report;
+                if (ace)
+                {
+                    // ACE regression is an analysis, not the prediction model: only the report is kept, `current` (conversion model) stays untouched.
+                    using var za = new System.IO.Compression.ZipArchive(new MemoryStream(zip));
+                    using var rd = new StreamReader(za.GetEntry("report.json")!.Open());
+                    run.ReportJson = rd.ReadToEnd();
+                }
+                else
+                {
+                    var saved = models.Save(run.CustomerId, run.Id, zip);
+                    run.ArtifactPath = saved.RelativePath; run.ReportJson = saved.Report;
+                }
                 run.Status = AnalysisStatus.Completed; run.Error = null; run.FinishedAt = DateTime.UtcNow;
             }
             await db.SaveChangesAsync(ct);
@@ -183,7 +195,8 @@ namespace NeuroVox.WebApi.Background
             AnalysisResult? result;
             // Therapist-set doctor ranges win; without them the host detects the doctor automatically.
             var manual = rec.DoctorSegmentsSource == "manual" ? DoctorSegments.Parse(rec.DoctorSegmentsJson) : null;
-            try { result = await client.AnalyzeAsync(lease.Host, rec.AudioFilePath, rec.CustomerId, rec.VisitId, rec.Id, manual, rec.ExpectedSpeakers); }
+            try { result = await client.AnalyzeAsync(lease.Host, rec.AudioFilePath, rec.CustomerId, rec.VisitId, rec.Id, manual, rec.ExpectedSpeakers,
+                    rec.TranscriptSource == "manual" ? rec.TranscriptText : null); }   // a hand-corrected text feeds the measurements too
             catch (HttpRequestException)
             {
                 // A fresh Kaggle tunnel can take minutes to resolve: stay queued and retry instead of failing the recording.
@@ -198,6 +211,17 @@ namespace NeuroVox.WebApi.Background
                 rec.AnalysisError = "AI service unavailable or rejected the request";
                 await db.SaveChangesAsync(ct);
                 return true;
+            }
+
+            // History: the recognizer's text is kept on every run (also when a manual text exists), so errors can be compared later.
+            var asrText = result.AsrTranscript ?? result.Transcript;
+            if (!string.IsNullOrWhiteSpace(asrText))
+            {
+                var lastAsr = await db.TranscriptRevisions.IgnoreQueryFilters().Where(r => r.RecordingId == rec.Id && r.Source == "asr" && !r.RowIsDeleted)
+                    .OrderByDescending(r => r.RowCreatedDate).Select(r => new { r.Text, r.Model }).FirstOrDefaultAsync(ct);
+                if (lastAsr is null || lastAsr.Text != asrText || lastAsr.Model != result.SttModelVersion)
+                    db.TranscriptRevisions.Add(new TranscriptRevision { Id = Guid.NewGuid(), CustomerId = rec.CustomerId, RecordingId = rec.Id, Text = asrText, Source = "asr", Model = result.SttModelVersion,
+                        Note = rec.DoctorSegmentsSource is { } ds ? "doktor: " + ds : null });
             }
 
             if (!string.IsNullOrWhiteSpace(result.Transcript) && rec.TranscriptSource != "manual")   // a hand-corrected transcript is never overwritten by a re-run

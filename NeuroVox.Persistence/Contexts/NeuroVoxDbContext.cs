@@ -23,6 +23,7 @@ namespace NeuroVox.Persistence.Contexts
         public DbSet<ClinicalOutcome> ClinicalOutcomes => Set<ClinicalOutcome>();
         public DbSet<KaggleAccount> KaggleAccounts => Set<KaggleAccount>();
         public DbSet<TrainingRun> TrainingRuns => Set<TrainingRun>();
+        public DbSet<TranscriptRevision> TranscriptRevisions => Set<TranscriptRevision>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -55,6 +56,8 @@ namespace NeuroVox.Persistence.Contexts
             modelBuilder.Entity<KaggleAccount>().HasIndex(e => new { e.CustomerId, e.Username }).IsUnique();
             modelBuilder.Entity<KaggleAccount>().HasIndex(e => e.RegisterTokenHash);
             modelBuilder.Entity<TrainingRun>().HasQueryFilter(e => CurrentTenant == null || e.CustomerId == CurrentTenant);
+            modelBuilder.Entity<TranscriptRevision>().HasQueryFilter(e => CurrentTenant == null || e.CustomerId == CurrentTenant);
+            modelBuilder.Entity<TranscriptRevision>().HasIndex(r => r.RecordingId);
         }
     }
 }

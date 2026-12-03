@@ -123,3 +123,39 @@ def test_eval_wer_counts_word_edits():
     import evaluate
     ref, hyp = evaluate.norm("Çocuk bahçede, oynuyor."), evaluate.norm("çocuk bahçede koşuyor")
     assert evaluate.edits(ref, hyp) == 1 and len(ref) == 3
+
+
+def test_analyze_uses_corrected_text_for_measures_but_keeps_asr_text(app_module, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace as NS
+    app = app_module
+    segs = [NS(start=0, end=3, text="", words=[NS(start=0, end=1, word=" kaza", probability=.9), NS(start=1, end=2, word=" olmuş", probability=.9)])]
+    monkeypatch.setattr(app, "decode_audio_16k", lambda p: np.zeros(16000 * 4, dtype=np.float32))
+    monkeypatch.setattr(app, "get_whisper", lambda: NS(transcribe=lambda *a, **k: (iter(segs), None)))
+    r = app._analyze(Path("x.wav"), app.AnalyzeRequest(audio_path="x.wav", transcript_override="araba düşmüş kaza olmuş yerde"))
+    m = {x["feature_name"]: x for x in r["measurements"]}
+    assert r["asr_transcript"] == "kaza olmuş" and m["total_words"]["numeric_value"] == 5   # measured on the corrected text
+    assert m["text_source"]["text_value"] == "manual" and r["stt_model_version"].startswith("faster-whisper/")
+
+
+def test_asr_groups_words_into_segments_and_rejects_unknown_engine(monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import asr
+    from types import SimpleNamespace as NS
+    w = lambda s, e, t: NS(start=s, end=e, word=" " + t, probability=1.0)
+    segs = asr.group_words([w(0, .5, "bir"), w(.6, 1, "iki"), w(4, 4.5, "üç")])
+    assert [s.text for s in segs] == ["bir iki", "üç"]
+    monkeypatch.setenv("NEUROVOX_STT_ENGINE", "nope")
+    with pytest.raises(ValueError):
+        asr.transcribe(None, "tr", None, "small", {})
+
+
+def test_acoustic_measures_a_voiced_tone_and_is_optional():
+    pytest.importorskip("parselmouth")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import numpy as np
+    import acoustic
+    t = np.arange(16000 * 3) / 16000
+    tone = (0.3 * np.sin(2 * np.pi * 150 * t) * (1 + 0.1 * np.sin(2 * np.pi * 4 * t))).astype("float32")
+    m = acoustic.measure(tone)
+    assert 140 < m["f0_mean_hz"] < 160 and acoustic.measure(tone[:1000]) == {}

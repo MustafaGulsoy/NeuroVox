@@ -236,7 +236,7 @@ namespace NeuroVox.WebApi.Controllers
             return Ok(new { rec.Id, status = rec.AnalysisStatus, rec.AnalysisError, rec.AnalyzedAt, measurements });
         }
 
-        public class TranscriptRequest { public string? Text { get; set; } }
+        public class TranscriptRequest { public string? Text { get; set; } public bool Reanalyze { get; set; } }
 
         // Manual correction of the ASR text. Needs the auth."Endpoints" row from deploy/endpoint-delete-annotations.sql.
         // ponytail: the original ASR text is overwritten; add an OriginalTranscript column if WER vs. ASR must be measured.
@@ -248,7 +248,13 @@ namespace NeuroVox.WebApi.Controllers
             if (rec is null) return NotFound();
             rec.TranscriptText = string.IsNullOrWhiteSpace(body.Text) ? null : System.Text.RegularExpressions.Regex.Replace(body.Text.Trim(), @"[ \t]{2,}", " ");
             rec.TranscriptSource = "manual";
+            _db.TranscriptRevisions.Add(new TranscriptRevision { Id = Guid.NewGuid(), CustomerId = rec.CustomerId, RecordingId = rec.Id, Text = rec.TranscriptText, Source = "manual", Author = User.Identity?.Name });
+            // The corrected text feeds the measurements on the next analysis; the checkbox queues that right away.
+            var queue = body.Reanalyze && !string.IsNullOrWhiteSpace(rec.AudioFilePath) && rec.AnalysisStatus is not (AnalysisStatus.Queued or AnalysisStatus.Running);
+            if (queue) { rec.AnalysisStatus = AnalysisStatus.Queued; rec.AnalysisError = null; }
             await _write.SaveAsync();
+            await _db.SaveChangesAsync();
+            if (queue) await _queue.EnqueueAsync(rec.Id);
             return Ok(ToDto(rec));
         }
 
@@ -288,6 +294,9 @@ namespace NeuroVox.WebApi.Controllers
             rec.AudioFilePath = null;
             rec.TranscriptText = null;
             rec.RowIsDeleted = true;
+            // Erasure covers every earlier version of the transcript as well.
+            foreach (var rev in _db.TranscriptRevisions.Where(r => r.RecordingId == id).ToList()) { rev.Text = null; rev.RowIsDeleted = true; }
+            await _db.SaveChangesAsync();
             await _write.SaveAsync();
             return NoContent();
         }

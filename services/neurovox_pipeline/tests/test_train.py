@@ -66,3 +66,18 @@ def test_cli_runs(tmp_path):
     make_df().to_csv(csv, index=False)
     subprocess.run([sys.executable, str(HERE / "train.py"), "--features", str(csv), "--out", str(tmp_path / "art")], check=True, capture_output=True)
     assert (tmp_path / "art" / "report.json").exists()
+
+
+def test_ace_regression_never_uses_ace_columns_and_reports_baseline(tmp_path):
+    rng = np.random.default_rng(0)
+    n = 30
+    f1 = rng.normal(size=n)
+    df = pd.DataFrame({
+        "participant_code": [f"P{i // 2}" for i in range(n)], "visit_id": range(n), "visit_type": "Baseline",
+        "ace_target": 60 + 8 * f1 + rng.normal(scale=2, size=n),
+        "speech_a": f1, "speech_b": rng.normal(size=n),
+        "ace_memory": rng.normal(size=n),   # would leak if used
+    })
+    rep = train.train_models(df, str(tmp_path))
+    assert rep["task"] == "regression" and "ace_memory" not in rep["features"]
+    assert rep["models"]["ridge"]["mae"] < rep["baseline_mae"]   # speech_a carries the signal

@@ -59,7 +59,7 @@ export interface KaggleAccount {
 export interface KaggleOverview { secretsEnabled: boolean; alwaysOn: boolean; queue: { recordings: number; training: number }; accounts: KaggleAccount[]; }
 export interface ModelMetrics { accuracy: number; f1: number; roc_auc: number; roc_auc_ci95?: number[] | null; sensitivity?: number | null; specificity?: number | null; }
 export interface TrainingRun {
-  id: string; status: AnalysisStatus; error?: string; sampleCount: number; rowCreatedDate: string; startedAt?: string; finishedAt?: string;
+  id: string; target?: string; status: AnalysisStatus; error?: string; sampleCount: number; rowCreatedDate: string; startedAt?: string; finishedAt?: string;
   report?: { n_rows: number; n_participants: number; folds: number; primary_set: string; models: Record<string, ModelMetrics>;
     feature_sets: Record<string, { features: string[]; models: Record<string, ModelMetrics> }>; note: string };
 }
@@ -75,3 +75,10 @@ export interface RaterAgreement {
 }
 export interface VisitPrediction { visitId: string; modelEstimatedRisk: number | null; predictedLabel: number | null; featuresUsed: number; featuresExpected: number; missing: string[]; disclaimer: string; }
 export const DIAGNOSES = ['MCI (hafif bilişsel bozukluk)', 'Hafif Alzheimer'];
+
+export interface Revision { id: string; source: string; model?: string | null; author?: string | null; note?: string | null; text?: string | null; at: string; wer?: number | null }
+export interface ReplaceResult { applied: boolean; recordings: number; replacements: number; items: { id: string; count: number; samples: string[] }[] }
+export interface Corrections { recordings: number; wer: number | null; substitutions: number; deletions: number; insertions: number;
+  top: { kind: string; from?: string; to?: string; count: number; recordings: number }[]; perRecording: { id: string; wer: number; words: number }[] }
+export interface Readiness { participants: number; visits: number; recordings: number; analyzed: number; manualTranscripts: number; manualDoctorRanges: number; annotatedRecordings: number; aceVisits: number;
+  converters: number; stableMci: number; audioHours: number; needs: { key: string; label: string; have: number; need: number; unit: string; ready: boolean; why: string }[] }
