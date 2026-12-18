@@ -24,6 +24,8 @@ namespace NeuroVox.Tests
             public Dictionary<string, Dictionary<string, List<double>>>? CompareInput;
             public Dictionary<string, double>? PredictInput;
             public Task<AnalysisResult?> AnalyzeAsync(AiHost h, string p, Guid c, Guid v, Guid r, IReadOnlyList<SegmentDto>? x = null, int? n = null, string? t = null) => Task.FromResult<AnalysisResult?>(null);
+            public JsonElement? SegmentResult;
+            public Task<JsonElement?> SegmentAsync(Guid c, string p, double s, double e) => Task.FromResult(SegmentResult);
             public Task<(byte[]? Zip, string? Error)> TrainAsync(AiHost h, string csv) => Task.FromResult<(byte[]?, string?)>((null, "n/a"));
             public Task<JsonElement?> CompareAsync(Guid cid, Dictionary<string, Dictionary<string, List<double>>> f)
             {
@@ -138,6 +140,38 @@ namespace NeuroVox.Tests
         }
 
         [Fact]
+        public async Task Segment_ReplacesOnlyWordsInTheRange_KeepsDoctorOutOfText_AndRefusesManualText()
+        {
+            var tenant = Guid.NewGuid();
+            var id = Guid.NewGuid();
+            using (var scope = _f.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<NeuroVoxDbContext>();
+                db.SpeechRecordings.Add(new SpeechRecording { Id = id, CustomerId = tenant, VisitId = Guid.NewGuid(), StimulusId = Guid.NewGuid(), AudioFilePath = "x.wav", TranscriptSource = "faster-whisper",
+                    DoctorSegmentsJson = "[{\"start\":0,\"end\":1}]", DoctorSegmentsSource = "manual", TranscriptText = "lara bu",
+                    TranscriptWordsJson = "[{\"s\":0.2,\"e\":0.6,\"w\":\"anlatın\",\"p\":1},{\"s\":2.0,\"e\":2.4,\"w\":\"lara\",\"p\":0.3},{\"s\":5.0,\"e\":5.4,\"w\":\"bu\",\"p\":0.9}]" });
+                await db.SaveChangesAsync();
+            }
+            _f.Ai.SegmentResult = JsonDocument.Parse("{\"text\":\"sigara\",\"words\":[{\"s\":2.0,\"e\":2.4,\"w\":\"sigara\",\"p\":0.8}],\"stt_model_version\":\"faster-whisper/large-v3\"}").RootElement;
+            var c = Client(tenant);
+            var preview = await (await c.PostAsJsonAsync($"/api/Transcripts/{id}/segment", new { start = 1.5, end = 3.0, apply = false })).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("sigara", preview.GetProperty("text").GetString());
+            Assert.False(preview.GetProperty("applied").GetBoolean());
+            var ok = await c.PostAsJsonAsync($"/api/Transcripts/{id}/segment", new { start = 1.5, end = 3.0, apply = true });
+            Assert.True(ok.IsSuccessStatusCode, await ok.Content.ReadAsStringAsync());
+            var revs = await c.GetFromJsonAsync<JsonElement>($"/api/Transcripts/{id}/revisions");
+            Assert.Equal("sigara bu", revs[0].GetProperty("text").GetString());   // doctor word "anlatın" (0-1 s) stays out of the text
+            Assert.Equal("segment", revs[0].GetProperty("source").GetString());
+            using (var scope = _f.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<NeuroVoxDbContext>();
+                (await db.SpeechRecordings.FindAsync(id))!.TranscriptSource = "manual";
+                await db.SaveChangesAsync();
+            }
+            Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync($"/api/Transcripts/{id}/segment", new { start = 1.5, end = 3.0, apply = true })).StatusCode);
+        }
+
+        [Fact]
         public async Task TrainingSet_HasAceColumns_ExcludesIneligible_AndKeepsLabels()
         {
             var (tenant, _) = await SeedCohort();
@@ -192,6 +226,7 @@ namespace NeuroVox.Tests
                     var rec = Guid.NewGuid();
                     if (i < 3) { Ann(rec, rater1, AnnotationCategory.Repetition); Ann(rec, rater2, AnnotationCategory.Repetition); }
                     else { Ann(rec, rater1, AnnotationCategory.SemanticError); Ann(rec, rater2, AnnotationCategory.SemanticError); }
+                    if (i == 0) { Ann(rec, rater1, AnnotationCategory.Echolalia); Ann(rec, rater2, AnnotationCategory.Echolalia); }   // echolalia is its own category, not folded into Repetition
                     if (i is 0 or 1) Ann(rec, rater1, AnnotationCategory.Anomia);
                     if (i is 1 or 2) Ann(rec, rater2, AnnotationCategory.Anomia);
                 }
@@ -202,6 +237,7 @@ namespace NeuroVox.Tests
             JsonElement Cat(string n) => res.GetProperty("categories").EnumerateArray().First(x => x.GetProperty("category").GetString() == n);
             Assert.Equal(1.0, Cat("Repetition").GetProperty("kappa").GetDouble());
             Assert.Equal(1.0, Cat("SemanticError").GetProperty("kappa").GetDouble());
+            Assert.Equal(1.0, Cat("Echolalia").GetProperty("percentAgreement").GetDouble());
             // Anomia: n=6, agree on recs 1 (both), 3,4,5 (neither) = 4/6; kappa = (0.667-0.5*... ) computed by hand: po=4/6, pe=(2/6*2/6)+(4/6*4/6)=20/36 -> (0.6667-0.5556)/(1-0.5556)=0.25
             var anomia = Cat("Anomia");
             Assert.Equal(0.667, anomia.GetProperty("percentAgreement").GetDouble());

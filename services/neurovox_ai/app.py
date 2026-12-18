@@ -267,6 +267,83 @@ def analyze_upload(file: UploadFile = File(...), language: str = Form("tr"), inf
                                              exclude_segments=json.loads(exclude_segments) if exclude_segments else None, diarize=diarize, num_speakers=num_speakers, transcript_override=transcript_override))
 
 
+LEVEL_TARGET_DB = -22.0   # patients often speak softly (the microphone is near them, the therapist is the louder one): bring their speech to a usable level
+LEVEL_MAX_GAIN_DB = 18.0
+
+
+def level_audio(audio: np.ndarray, skip: list[tuple[float, float]] = ()) -> tuple[np.ndarray, float]:
+    """Raises quiet speech outside `skip` (the doctor) towards LEVEL_TARGET_DB RMS; never lowers, never boosts above LEVEL_MAX_GAIN_DB,
+    soft-limits peaks so nothing clips. -> (audio, gain in dB). NEUROVOX_LEVEL=0 turns it off."""
+    if os.environ.get("NEUROVOX_LEVEL", "1") == "0" or len(audio) < 16000:
+        return audio, 0.0
+    sr, fr = 16000, 320
+    n = len(audio) // fr
+    rms = np.sqrt((audio[:n * fr].reshape(n, fr).astype("float64") ** 2).mean(axis=1)) + 1e-9
+    db = 20 * np.log10(rms)
+    keep = np.ones(n, bool)
+    for s, e in skip:
+        keep[int(s * sr / fr):int(np.ceil(e * sr / fr))] = False
+    pool = db[keep]
+    if len(pool) < 25:
+        return audio, 0.0
+    speech = pool[pool > max(np.percentile(pool, 10) + 10, -50.0)]   # frames clearly above the noise floor
+    if len(speech) < 25:
+        speech = pool[pool > -50.0]   # no contrast (continuous signal): everything audible counts
+    if len(speech) < 25:
+        return audio, 0.0
+    gain_db = float(np.clip(LEVEL_TARGET_DB - np.percentile(speech, 80), 0.0, LEVEL_MAX_GAIN_DB))
+    if gain_db < 0.5:
+        return audio, 0.0
+    g = np.ones(len(audio), dtype="float32")
+    g_patient = 10 ** (gain_db / 20)
+    g[:] = g_patient
+    for s, e in skip:
+        g[int(s * sr):int(e * sr)] = 1.0
+    out = audio * g
+    over = np.abs(out) > 0.9
+    out[over] = np.sign(out[over]) * (0.9 + 0.1 * np.tanh((np.abs(out[over]) - 0.9) / 0.1))
+    return out.astype(audio.dtype), round(gain_db, 1)
+
+
+def _segment(audio_file: Path, start: float, end: float, language: str) -> dict:
+    """Transcribe one stretch again (with half a second of context on both sides); only words inside [start, end] are returned."""
+    try:
+        audio = decode_audio_16k(str(audio_file))
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"audio could not be decoded: {type(e).__name__}: {str(e)[:160]}")
+    if not (0 <= start < end <= len(audio) / 16000 + 0.5):
+        raise HTTPException(status_code=422, detail="invalid range")
+    a = max(0, int((start - 0.5) * 16000)); b = min(len(audio), int((end + 0.5) * 16000))
+    clip, gain = level_audio(audio[a:b])
+    segs, version = asr.transcribe(clip, language, get_whisper, MODEL_SIZE, TRANSCRIBE_OPTS)
+    off = a / 16000
+    words = [{"s": round(w.start + off, 2), "e": round(w.end + off, 2), "w": w.word.strip(), "p": round(getattr(w, "probability", 1.0), 2)}
+             for seg in segs for w in (seg.words or []) if w.word.strip() and start <= (w.start + w.end) / 2 + off < end]
+    return {"text": " ".join(w["w"] for w in words), "words": words, "stt_model_version": version, "gain_db": gain}
+
+
+class SegmentRequest(BaseModel):
+    audio_path: str
+    start: float
+    end: float
+    language: str = "tr"
+
+
+@app.post("/transcribe-segment", dependencies=[Depends(require_key)])
+def transcribe_segment(req: SegmentRequest):
+    return _segment(resolve_audio(req.audio_path), req.start, req.end, req.language)
+
+
+@app.post("/transcribe-segment-upload", dependencies=[Depends(require_key)])
+def transcribe_segment_upload(file: UploadFile = File(...), start: float = Form(...), end: float = Form(...), language: str = Form("tr")):
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / ("audio" + Path(file.filename or "").suffix.lower())
+        with open(path, "wb") as f:
+            while chunk := file.file.read(1 << 20):
+                f.write(chunk)
+        return _segment(path, start, end, language)
+
+
 def _analyze(audio_file: Path, req: AnalyzeRequest):
     try:
         audio = decode_audio_16k(str(audio_file))
@@ -280,6 +357,7 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
         doctor, doctor_source = [(s, e) for s, e in req.exclude_segments], "manual"
     elif found:   # [] = one speaker detected: still reported, so stale auto ranges get cleared
         doctor, doctor_source = [(d["start"], d["end"]) for d in found["doctor"]], "auto"
+    audio, gain_db = level_audio(audio, doctor)   # after the speaker search (it ran on the original); quiet patient speech helps the VAD and the recognizer
     vad_audio = diarize.cut(audio, doctor, gap_s=0.0) if doctor else audio   # no padding here: the VAD counts digital silence as speech
     total_s = len(vad_audio) / 16000
     vad = vad_pause_stats(vad_audio)
@@ -360,6 +438,7 @@ def _analyze(audio_file: Path, req: AnalyzeRequest):
         measurement("information_density", info_u["information_density"]),
         *[measurement(k, v, unit="ratio" if k.endswith("_ratio") else "count") for k, v in (err_cand or {}).items()],
         *llm_m,
+        measurement("patient_gain_db", gain_db, unit="dB"),   # how much the patient's speech was raised before recognition (processing note, not a feature)
         measurement("text_source", 1.0 if override else 0.0, text="manual" if override else "asr"),   # provenance: which text the text measures come from
         *[measurement(k, v, unit=u) for k, v, u in (
             ("pause_count", vad.get("pause_count"), "count"), ("mean_pause_seconds", vad.get("mean_pause_seconds"), "seconds"),

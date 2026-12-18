@@ -9,7 +9,7 @@ import { IconComponent } from '../shared/icon.component';
 import { Empty, Modal, StatusBadge, fmtDuration } from '../shared/ui';
 
 // One hotkey per category: 1-9, 0, then q w e.
-const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e'];
+const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e', 'r'];
 const color = (i: number) => `hsl(${(i * 47) % 360} 65% 50%)`;
 const PEAKS = 6000;
 
@@ -143,11 +143,26 @@ const PEAKS = 6000;
             <section class="card">
               <header>
                 <h2>Transkript @if (rec()!.transcriptSource === 'manual') { <span class="badge">elle düzeltildi</span> }</h2>
+                @if (sel() && rec()!.hasAudio) { <button class="btn sm" type="button" (click)="retranscribe(false)" [disabled]="busy()" title="Dalga formunda seçtiğiniz parçayı yeniden çözümler">Seçili parçayı yeniden çöz</button> }
                 <button class="btn sm" type="button" (click)="openHistory()">Geçmiş</button>
                 @if (!editing()) { <button class="btn sm" type="button" (click)="editText = rec()!.transcriptText || ''; editing.set(true)">Düzenle</button> }
               </header>
+              @if (seg(); as g) {
+                <div class="notice" style="margin-bottom:10px"><b>Yeniden çözümleme ({{ fmtTime(g.a) }}–{{ fmtTime(g.b) }}):</b> {{ g.text || '(konuşma bulunamadı)' }}
+                  <div class="row" style="gap:8px;margin-top:8px">
+                    @if (rec()!.transcriptSource !== 'manual') { <button class="btn primary sm" type="button" (click)="retranscribe(true)" [disabled]="busy() || !g.text">Metne uygula</button> }
+                    @else { <span class="muted">Elle düzeltilmiş metin korunur; öneriyi düzenleme kutusuna kopyalayabilirsiniz.</span> }
+                    <button class="btn sm" type="button" (click)="seg.set(null)">Kapat</button>
+                  </div></div>
+              }
               @if (editing()) {
-                <textarea class="input" rows="8" [(ngModel)]="editText" name="tx" style="width:100%;line-height:1.6"></textarea>
+                <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+                  <input class="input" [(ngModel)]="findText" name="ft" placeholder="Bul (metni seçip de alabilirsiniz)" (focus)="grabSelection(tx)" style="width:200px">
+                  <input class="input" [(ngModel)]="replText" name="rt" placeholder="Yerine" style="width:200px">
+                  <button class="btn sm" type="button" (click)="replaceAll()" [disabled]="!findText.trim()">Bu metinde tümünü değiştir</button>
+                  @if (replInfo()) { <span class="muted">{{ replInfo() }}</span> }
+                </div>
+                <textarea #tx class="input" rows="8" [(ngModel)]="editText" name="tx" style="width:100%;line-height:1.6"></textarea>
                 <div class="row" style="margin-top:10px;gap:8px">
                   <button class="btn primary" type="button" (click)="saveText()" [disabled]="busy()">Kaydet</button>
                   <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" [(ngModel)]="reanalyzeAfter" name="rean"> Kaydedince ölçümleri yeniden hesapla</label>
@@ -285,6 +300,32 @@ export class AnnotatePage implements OnInit, OnDestroy {
   aphasiaTypes = APHASIA_TYPES;
   editing = signal(false);
   reanalyzeAfter = false;
+  findText = ''; replText = '';
+  replInfo = signal('');
+  seg = signal<{ a: number; b: number; text: string } | null>(null);
+  grabSelection(ta: HTMLTextAreaElement) { const s = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim(); if (s && !/[\r\n]/.test(s)) this.findText = s; }
+  // Same rules as the server's bulk replace: whole words, case-insensitive, Turkish i/İ and ı/I kept apart.
+  replaceAll() {
+    const f = this.findText.trim();
+    const cls = (c: string) => { const m: Record<string, string> = { i: 'iİ', 'İ': 'iİ', 'ı': 'ıI', I: 'ıI' }; const x = m[c] ?? (c.toLowerCase() + c.toUpperCase()); return /\p{L}/u.test(c) ? `[${x}]` : c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+    const rx = new RegExp(`(?<![\\p{L}\\p{N}])${[...f].map(cls).join('')}(?![\\p{L}\\p{N}])`, 'gu');
+    let n = 0;
+    this.editText = this.editText.replace(rx, () => { n++; return this.replText; });
+    this.replInfo.set(n ? `${n} yerde değiştirildi` : 'Eşleşme yok');
+  }
+  retranscribe(apply: boolean) {
+    const s = apply ? this.seg() : this.sel();
+    if (!s) return;
+    this.busy.set(true);
+    this.api.segment(this.id(), s.a, s.b, apply).subscribe({
+      next: r => {
+        this.busy.set(false);
+        if (apply) { this.seg.set(null); this.toast.ok('Parça metne uygulandı'); this.api.recording(this.id()).subscribe(x => this.rec.set(x)); }
+        else this.seg.set({ a: s.a, b: s.b, text: r.text });
+      },
+      error: e => { this.busy.set(false); this.toast.err(e); }
+    });
+  }
   history = signal<Revision[] | null>(null);
   srcLabel = (s: string) => ({ asr: 'Tanıyıcı', manual: 'Elle', bulk: 'Toplu değiştirme', restore: 'Geri yükleme' } as Record<string, string>)[s] ?? s;
   openHistory() { this.api.revisions(this.id()).subscribe({ next: r => this.history.set(r), error: e => this.toast.err(e) }); }

@@ -16,7 +16,7 @@ namespace NeuroVox.WebApi.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
-    public class TranscriptsController(NeuroVoxDbContext db, AnalysisQueue queue) : ControllerBase
+    public class TranscriptsController(NeuroVoxDbContext db, AnalysisQueue queue, ISpeechAnalysisClient ai) : ControllerBase
     {
         [HttpGet("{recordingId:guid}/revisions")]
         [AuthorizeDefinition(Menu = "NeuroVox", Definition = "Get SpeechRecordingRevisions", ActionType = ActionType.Reading)]
@@ -45,6 +45,40 @@ namespace NeuroVox.WebApi.Controllers
             db.TranscriptRevisions.Add(new TranscriptRevision { Id = Guid.NewGuid(), CustomerId = rec.CustomerId, RecordingId = rec.Id, Text = rev.Text, Source = "restore", Author = User.Identity?.Name, Note = $"geri yüklendi: {rev.Source} {rev.RowCreatedDate:dd.MM.yyyy HH:mm}" });
             await db.SaveChangesAsync();
             return Ok(new { rec.Id, rec.TranscriptText, rec.TranscriptSource });
+        }
+
+        public class SegmentRequest { public double Start { get; set; } public double End { get; set; } public bool Apply { get; set; } }
+        private record Word(double S, double E, string W, double? P);
+
+        /// <summary>Transcribes one stretch again (with context) and shows what comes out; with Apply the new words replace the old ones in that stretch.
+        /// A hand-corrected transcript is never overwritten: its text no longer lines up with the word times, so the suggestion is only shown.</summary>
+        [HttpPost("{recordingId:guid}/segment")]
+        [AuthorizeDefinition(Menu = "NeuroVox", Definition = "Post SpeechRecordingSegment", ActionType = ActionType.Writing)]
+        public async Task<IActionResult> Segment(Guid recordingId, [FromBody] SegmentRequest body)
+        {
+            var rec = await db.SpeechRecordings.FirstOrDefaultAsync(r => r.Id == recordingId && !r.RowIsDeleted);
+            if (rec is null || string.IsNullOrWhiteSpace(rec.AudioFilePath)) return NotFound();
+            if (body.End - body.Start is < 0.5 or > 120) return BadRequest(new { title = "parça 0,5 ile 120 saniye arasında olmalı" });
+            var res = await ai.SegmentAsync(rec.CustomerId, rec.AudioFilePath, body.Start, body.End);
+            if (res is not { } j) return StatusCode(503, new { title = "AI sunucusu hazır değil; birkaç dakika sonra tekrar deneyin" });
+            var text = j.GetProperty("text").GetString() ?? "";
+            var jo = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            var fresh = System.Text.Json.JsonSerializer.Deserialize<List<Word>>(j.GetProperty("words").GetRawText(), jo) ?? [];
+            var applied = false;
+            if (body.Apply)
+            {
+                if (rec.TranscriptSource == "manual" || rec.TranscriptWordsJson is null) return Conflict(new { title = "elle düzeltilmiş metne otomatik uygulanamaz; öneriyi kopyalayın" });
+                var words = System.Text.Json.JsonSerializer.Deserialize<List<Word>>(rec.TranscriptWordsJson, jo) ?? [];
+                words = words.Where(w => (w.S + w.E) / 2 is var m && (m < body.Start || m >= body.End)).Concat(fresh).OrderBy(w => w.S).ToList();
+                var doctor = DoctorSegments.Parse(rec.DoctorSegmentsJson) ?? [];
+                rec.TranscriptWordsJson = System.Text.Json.JsonSerializer.Serialize(words, jo);
+                rec.TranscriptText = string.Join(' ', words.Where(w => !doctor.Any(d => d.Start <= (w.S + w.E) / 2 && (w.S + w.E) / 2 < d.End)).Select(w => w.W));
+                db.TranscriptRevisions.Add(new TranscriptRevision { Id = Guid.NewGuid(), CustomerId = rec.CustomerId, RecordingId = rec.Id, Text = rec.TranscriptText, Source = "segment", Author = User.Identity?.Name,
+                    Model = j.TryGetProperty("stt_model_version", out var v) ? v.GetString() : null, Note = $"parça yeniden çözümlendi: {body.Start:0.0}–{body.End:0.0} sn" });
+                await db.SaveChangesAsync();
+                applied = true;
+            }
+            return Ok(new { text, words = fresh.Count, applied });
         }
 
         public class ReplaceRequest

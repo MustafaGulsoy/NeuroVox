@@ -50,7 +50,8 @@ namespace NeuroVox.Domain.Enums
         EventOmission = 9,
         CoherenceIssue = 10,
         CohesionIssue = 11,
-        TopicDeviation = 12
+        TopicDeviation = 12,
+        Echolalia = 13   // the patient repeats what the examiner just said (Repetition = the patient repeats themselves)
     }
 
     public enum AphasiaType

@@ -31,6 +31,7 @@ export class ApiService {
   annotations(recordingId: string) { return this.http.get<Annotation[]>(`/api/TherapistAnnotations/by-recording/${recordingId}`); }
   createAnnotation(b: object) { return this.http.post<{ id: string }>('/api/TherapistAnnotations', b); }
   saveTranscript(id: string, text: string, reanalyze = false) { return this.http.put<Recording>(`/api/SpeechRecordings/${id}/transcript`, { text, reanalyze }); }
+  segment(id: string, start: number, end: number, apply: boolean) { return this.http.post<{ text: string; words: number; applied: boolean }>(`/api/Transcripts/${id}/segment`, { start, end, apply }); }
   revisions(id: string) { return this.http.get<Revision[]>(`/api/Transcripts/${id}/revisions`); }
   restoreRevision(id: string, rev: string) { return this.http.post<unknown>(`/api/Transcripts/${id}/revisions/${rev}/restore`, {}); }
   replaceText(b: { find: string; replace: string; wholeWord: boolean; matchCase: boolean; apply: boolean; reanalyze: boolean }) { return this.http.post<ReplaceResult>('/api/Transcripts/replace', b); }

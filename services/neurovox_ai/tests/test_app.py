@@ -159,3 +159,25 @@ def test_acoustic_measures_a_voiced_tone_and_is_optional():
     tone = (0.3 * np.sin(2 * np.pi * 150 * t) * (1 + 0.1 * np.sin(2 * np.pi * 4 * t))).astype("float32")
     m = acoustic.measure(tone)
     assert 140 < m["f0_mean_hz"] < 160 and acoustic.measure(tone[:1000]) == {}
+
+
+def test_level_audio_raises_quiet_patient_speech_but_not_the_doctor(app_module):
+    import numpy as np
+    app = app_module
+    t = np.arange(16000 * 6) / 16000
+    quiet = (0.02 * np.sin(2 * np.pi * 220 * t)).astype("float32")   # about -37 dBFS
+    out, gain = app.level_audio(quiet, [(0.0, 2.0)])
+    assert 10 < gain <= 18 and np.allclose(out[:16000 * 2], quiet[:16000 * 2]) and out[16000 * 3:].std() > 4 * quiet[16000 * 3:].std() and np.abs(out).max() <= 1.0
+    loud = (0.3 * np.sin(2 * np.pi * 220 * t)).astype("float32")
+    assert app.level_audio(loud)[1] == 0.0
+
+
+def test_segment_returns_only_words_inside_the_range(app_module, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace as NS
+    app = app_module
+    segs = [NS(start=0, end=3, text="", words=[NS(start=0.0, end=0.4, word=" önce", probability=.9), NS(start=1.0, end=1.4, word=" sigara", probability=.8), NS(start=2.8, end=3.1, word=" sonra", probability=.9)])]
+    monkeypatch.setattr(app, "decode_audio_16k", lambda p: np.zeros(16000 * 10, dtype=np.float32))
+    monkeypatch.setattr(app, "get_whisper", lambda: NS(transcribe=lambda *a, **k: (iter(segs), None)))
+    r = app._segment(Path("x.wav"), 4.5, 6.5, "tr")   # clip starts at 4.0 s: word times are shifted back into recording time
+    assert r["text"] == "sigara" and r["words"][0]["s"] == 5.0

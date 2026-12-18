@@ -41,6 +41,8 @@ namespace NeuroVox.WebApi.Services
         Task<(byte[]? Zip, string? Error)> TrainAsync(AiHost host, string csv);
                 /// <summary>Two-group statistics (numbers only) from any online AI host: {feature: {a:[..], b:[..]}} -> {results:[..]}.</summary>
         Task<JsonElement?> CompareAsync(Guid customerId, Dictionary<string, Dictionary<string, List<double>>> features);
+        /// <summary>Transcribes one stretch of a recording again (a light call, any online host). null = no host / failure.</summary>
+        Task<JsonElement?> SegmentAsync(Guid customerId, string audioFilePath, double start, double end);
         Task<JsonElement?> PredictAsync(Guid customerId, Dictionary<string, double> features);
     }
 }

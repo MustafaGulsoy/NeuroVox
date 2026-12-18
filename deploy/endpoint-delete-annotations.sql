@@ -144,3 +144,17 @@ JOIN auth."Endpoints" p ON p."Code"='POST.Writing.PostTraining'
 JOIN auth."AppRoleEndpoint" x ON x."EndpointsId"=p."Id"
 WHERE d."Code"='GET.Reading.GetTrainingSttDataset'
 ON CONFLICT DO NOTHING;
+
+-- POST Post SpeechRecordingSegment: roles copied from POST.Writing.PostTherapistAnnotations.
+INSERT INTO auth."Endpoints" ("Id","ActionType","HttpType","Definition","Code","MenuId","RowCreatedDate","RowIsActive","RowIsDeleted")
+SELECT gen_random_uuid(),'Writing','POST','Post SpeechRecordingSegment','POST.Writing.PostSpeechRecordingSegment',"MenuId",now(),true,false
+FROM auth."Endpoints" WHERE "Code"='POST.Writing.PostTherapistAnnotations'
+  AND NOT EXISTS (SELECT 1 FROM auth."Endpoints" WHERE "Code"='POST.Writing.PostSpeechRecordingSegment');
+
+INSERT INTO auth."AppRoleEndpoint" ("EndpointsId","RolesId")
+SELECT d."Id", x."RolesId"
+FROM auth."Endpoints" d
+JOIN auth."Endpoints" p ON p."Code"='POST.Writing.PostTherapistAnnotations'
+JOIN auth."AppRoleEndpoint" x ON x."EndpointsId"=p."Id"
+WHERE d."Code"='POST.Writing.PostSpeechRecordingSegment'
+ON CONFLICT DO NOTHING;

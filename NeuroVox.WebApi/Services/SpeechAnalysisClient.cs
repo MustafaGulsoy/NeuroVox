@@ -103,6 +103,30 @@ namespace NeuroVox.WebApi.Services
             catch (HttpRequestException) { return null; }
         }
 
+        public async Task<JsonElement?> SegmentAsync(Guid customerId, string audioFilePath, double start, double end)
+        {
+            var host = await AnyHostAsync(customerId);
+            if (host is null) return null;
+            try
+            {
+                FileStream? fs = null;
+                HttpRequestMessage req;
+                if (host.Upload)
+                {
+                    fs = File.OpenRead(audio.Resolve(audioFilePath));
+                    req = Req(host, "transcribe-segment-upload", new MultipartFormDataContent { { new StreamContent(fs), "file", Path.GetFileName(audioFilePath) },
+                        { new StringContent("tr"), "language" }, { new StringContent(start.ToString(System.Globalization.CultureInfo.InvariantCulture)), "start" }, { new StringContent(end.ToString(System.Globalization.CultureInfo.InvariantCulture)), "end" } });
+                }
+                else req = Req(host, "transcribe-segment", JsonContent.Create(new { audio_path = audioFilePath, start, end, language = "tr" }, options: JsonOptions));
+                using (req) using (fs)
+                {
+                    var response = await http.SendAsync(req);
+                    return response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions) : null;
+                }
+            }
+            catch (HttpRequestException) { return null; }
+        }
+
         public async Task<JsonElement?> PredictAsync(Guid customerId, Dictionary<string, double> features)
         {
             var host = await AnyHostAsync(customerId);

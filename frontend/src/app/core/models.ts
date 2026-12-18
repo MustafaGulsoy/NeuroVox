@@ -40,7 +40,7 @@ export const OUTCOME_TYPES = ['Stabil MCI', "AD'ye dönüşüm", 'Diğer tanı',
 export const AUDIO_QUALITY = ['Bilinmiyor', 'Zayıf', 'Orta', 'İyi', 'Çok iyi'];
 export const ANNOTATION_CATEGORIES = [
   'Anomi', 'Dolaylı anlatım', 'Belirsiz ifade', 'Boş ifade', 'Tekrar', 'Zamir belirsizliği', 'Anlamsal hata',
-  'Morfosentaks sorunu', 'Bilgi atlama', 'Olay atlama', 'Tutarlılık sorunu', 'Bağdaşıklık sorunu', 'Konudan sapma'
+  'Morfosentaks sorunu', 'Bilgi atlama', 'Olay atlama', 'Tutarlılık sorunu', 'Bağdaşıklık sorunu', 'Konudan sapma', 'Ekolali'
 ];
 // Index = server AphasiaType enum value.
 export const APHASIA_TYPES = [

@@ -37,7 +37,7 @@ namespace NeuroVox.WebApi.Services
 
             var measurements = await db.FeatureMeasurements.IgnoreQueryFilters().AsNoTracking()
                 .Where(m => m.CustomerId == customerId && !m.RowIsDeleted && m.Layer == MeasurementLayer.AutomaticMeasurement && m.NumericValue != null
-                    && m.FeatureName != "nlp_backend" && m.FeatureName != "text_source" && (onlyVisit == null || m.VisitId == onlyVisit))
+                    && m.FeatureName != "nlp_backend" && m.FeatureName != "text_source" && m.FeatureName != "patient_gain_db" && (onlyVisit == null || m.VisitId == onlyVisit))
                 .Select(m => new { m.VisitId, m.ParticipantId, m.FeatureName, Value = m.NumericValue!.Value })
                 .ToListAsync();
             var aces = (await db.AceAssessments.IgnoreQueryFilters().AsNoTracking()
